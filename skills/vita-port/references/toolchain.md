@@ -9,7 +9,7 @@ with `packages.list` and `vitasdk-update`; those are gone (vdpm is now a rootles
 2. vdpm and common packages
 3. CMake project
 4. Makefile / manual packaging chain
-5. Cross-compiling third-party libraries
+5. Cross-compiling third-party libraries (5a: when the dependency is a modified checkout)
 6. Stub libraries and link order
 7. Packaging details (SFO, LiveArea, VPK)
 8. Reviving an old port on the current SDK
@@ -301,6 +301,35 @@ expat `-DXML_POOR_ENTROPY`; ffmpeg `--enable-pthreads`.
 To make a reusable package, write a `VITABUILD` (`build()` / `package()` with `$prefix`, `$pkgdir`,
 `$VITASDK`), run `vita-makepkg` (refuses root), install with `vdpm ./name-version-vita.pkg.tar.xz`.
 
+### 5a. When the dependency is a *modified* upstream checkout
+
+Most game ports depend on a decompilation or engine tree they have edited, and that tree is not in the
+repository. If the edits exist only in a working directory, the repository cannot be built by anyone,
+including CI — this is not hypothetical: one port carried **546 uncommitted lines across 18 files plus
+one local commit on a branch upstream does not publish**, so no fresh clone could build it, and its
+README pointed at a branch that did not exist.
+
+Carry the delta, not the tree:
+
+```
+patches/<dep>/0001-<what>.patch      # one patch per logical change, in apply order
+tools/fetch_<dep>.sh                 # clone the pin, assert submodules, apply, verify
+```
+
+The script must, in this order: clone upstream at the recorded commit; **read back** every submodule
+revision and exit non-zero on a mismatch; refuse to run against a dirty destination; `git apply --check`
+each patch and abort with "regenerate the patches, do not skip them" if one no longer applies; then
+apply. Verify the result once with `diff -r --exclude=.git` against the tree the shipped artifacts were
+built from — it must report **zero differing files** — and hash the modified files as a second check,
+because patch text depends on `core.abbrev`.
+
+In CI, assert the reconstruction's *shape* rather than its hash: print the pin and submodule revisions,
+then assert the number of modified files (e.g. `test "$(git -C ../dep status --porcelain | wc -l)" -eq 19`).
+A skipped or double-applied patch changes that count, while a hash changes on every legitimate edit.
+
+Full worked example, including the fresh-clone test that proves it:
+`references/release-automation.md` sections 2 and 3.
+
 ## 6. Stub libraries and link order
 
 The GCC driver auto-links `-lc` and the stubs for SceRtc, SceSysmem, SceKernelThreadMgr,
@@ -346,7 +375,21 @@ A `vita-elf-create` error about relocations means `-Wl,-q` is missing.
 - For large asset sets, build a *slim* VPK too (same eboot, no assets) that falls back to
   `ux0:data/<name>/assets` when `app0:/assets` is absent; code iterations then reinstall in seconds
   (STSPSVITA: ~7 MB slim vs ~335 MB full).
-- Run `scripts/check_vpk.py` on every build.
+- **Vendor the gates into the repository, and run three of them.** A workflow that calls
+  `~/.roo/skills/vita-port/scripts/check_vpk.py` works on your machine and fails in CI on a missing
+  file. Copy the checkers to `tools/` and run all three: `check_vpk.py` (will it install),
+  `check_vpk_contents.py` (does it contain a Sony module or a disc image), `verify_release_vpks.py`
+  (is it the build its filename promises). Details and the negative tests that prove each one fires:
+  `references/release-automation.md` section 1.
+- **Precompile shaders into the package when the renderer supports it.** A `libshacccg.suprx` compile
+  stall of ~0.4 s at a new stage is a real hitch. `galaxy-vita` ships a `shadercache/` member holding
+  5,401 shaders compiled on real hardware, loaded as one RAM pack in ~0.4 s at startup, plus two
+  learned lists copied from a console that has played the game (`vgx_shaderlist.bin`,
+  `vgx_stagewarm.bin`) so the first visit to each stage has no warm-up. Its warnings are the useful
+  part: the pack must be built from the same seed key it ships with, and a learned list must come from
+  the same console and build. If your renderer has no such mechanism, say so rather than shipping a
+  cache the renderer ignores.
+- Run `check_vpk.py` on every build, and `check_vpk_contents.py` before you publish.
 - **The text→data gap is a `mod 64 KiB` accident, and it breaks links on ordinary edits.**
   `vita-elf-create` must place its SCE data in the gap between `.text` and the data segment; when the gap
   falls under 8 KiB the link fails with

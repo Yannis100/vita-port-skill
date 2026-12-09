@@ -23,6 +23,8 @@ Read this before you optimise, and before you write down any performance or corr
    small.** Compile the instruments out for any build whose frame times you intend to quote (see 2.11).
 7. **A markdown trap number is a permanent citation.** When two traps turn out to be one lesson, merge the
    text and leave the number, rather than deleting it and renumbering everything that cites it.
+8. **A lever is not a number.** The same change measured on two ports is two measurements. Quote whose
+   port, whose scene, and whose hardware before you compare them (see 2.12).
 
 ## 1. What Vita3K can and cannot tell you
 
@@ -45,7 +47,10 @@ single A/B pair cannot separate a real 20 ms gain from the emulator's variance. 
 state transitions, log order), and take anything time-based to hardware with
 `references/agent-loop.md` section 2.
 
-## 2. Instrument design: twelve failures worth not repeating
+## 2. Instrument design: thirteen failures worth not repeating
+
+Numbered traps are permanent citations: `2.7b` and `2.12` exist because merging or appending text must
+not renumber the ones already referenced elsewhere. Read the heading numbers, not the count.
 
 ### 2.1 Gated on a frame number the run never reaches
 A one-shot survey gated on `frame == 2760` produced **nothing**, because the input script ended at
@@ -219,6 +224,48 @@ Also give the report an exit path. A report gated on `frame_index % 120 == 0` pr
 ends at frame 95; call it from `shutdown_gl()` and state explicitly that the final window is **partial**,
 or the short window silently under-weights itself in any average. Hand the same summary to the crash
 recorder, because a logger that cannot flush from a fatal path will lose it.
+
+### 2.12 A lever borrowed from another port is not a prediction for yours
+
+The most expensive number in a porting project is often someone else's. Two ports built on the same
+upstream renderer implemented the same lever -- a GX worker thread with frame overlap, the single
+biggest item on both work orders -- and measured:
+
+| Port | Scene / condition | Without | With | Change |
+|---|---|---|---|---|
+| DuskOnVita, console, 444 MHz, 75 % render | Ordon village | 20.5 FPS | 25.9 FPS | **+26 %** |
+| tp-vita, Vita3K, phase split | steady gameplay windows | -- | -- | **+3 %**, after a first attempt at **−19 %** |
+
+Same lever, same class of hardware, two different results an order of magnitude apart. The mechanism
+difference is the whole finding: DuskOnVita's overlap is coarse-grained, while the first tp-vita build
+handed each draw off individually and paid a synchronisation cost per draw; a coarse release turned
+the same worker from a 19 % loss into a 3 % win. **Neither number transfers.** What transfers is the
+question "how coarse is the hand-off, and what does each hand-off wait on?".
+
+Practical rules that follow:
+
+- Cite a borrowed number with its port, scene, hardware and render scale attached, every time. "The
+  sibling port sees +26 %" is usable; "+26 %" is not.
+- Before adopting a lever, find out what made it work *there*. Their win may depend on a prerequisite
+  you do not have (here: a worker thread that did not exist yet, and a renderer path with different
+  per-draw cost).
+- When your result disagrees with a better-instrumented port by more than 2x, suspect the
+  implementation, not their measurement. Measure the hand-off count and the wait time before you
+  conclude the lever is worthless.
+- An emulator cannot settle this question at all. Vita3K is fine for the phase *shares* that justify a
+  work order; the +26 % vs +3 % gap needs a console, which is why a phase split is the most an
+  emulator run can honestly contribute.
+
+Two related results from the same investigation, both worth internalising:
+
+- **A defect class found twice is a class, not a coincidence.** Both ports independently found that
+  Dusklight multiplies Link's two heaps by 20 under `#if TARGET_PC`, and both reduced it (to x3) after
+  measuring actual use. The second port found it because the first published the fix as a patch. Read
+  the sibling port's patch series before writing a work order; a fix that already exists costs a
+  cherry-pick, not a session.
+- **A platform guard is only real if the macro is not also defined for your platform.** That ×20
+  block was `#if TARGET_PC`, and the Vita build defined `TARGET_PC=1`. Check the compile definitions,
+  not the `#if`.
 
 ## 3. Reading a screenshot numerically
 

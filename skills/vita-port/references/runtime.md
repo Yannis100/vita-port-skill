@@ -9,7 +9,8 @@ numbers are tagged *(wiki, unverified)*. Anything tagged *(unverified)* needs a 
 2. Memory budget and the memory flags
 3. The settings every port should export
 4. Memory blocks and GPU memory (4b: JIT memory, 4c: kubridge)
-5. Threads and CPU cores (5a: priority/affinity mapping, 5b: layouts, 5c: census + 4th core, measured)
+5. Threads and CPU cores (5a: priority/affinity mapping, 5b: layouts, 5c: census + 4th core,
+   measured; 5d: prefetch, user-installed plugins, Venezia)
 6. Clocks and frame pacing
 7. Files and paths, savedata
 8. Input mapping
@@ -423,6 +424,84 @@ the steady scene you care about.
 things worse on a Cortex-A9 shared with a GPU driver thread. The layout is a hypothesis that hardware
 settles; ship it OFF, ship the census ON (it is free), and only then decide.
 
+### 5d. Hardware you do not control: prefetch, user-installed plugins, and Venezia
+
+Three levers sit below the application. Each has a documented cost, a measured benefit and a reason not
+to reach for it first. Read this before promising a user a number, and before blaming your own code for
+a result that came from the environment.
+
+**The CPU prefetchers are off at boot, and a kernel plugin turns them on.**
+[`devnoname120/vita_cpu_tweaks`](https://github.com/devnoname120/vita_cpu_tweaks) (MIT, source
+available) is a taiHEN kernel plugin that sets the Cortex-A9 `ACTLR` prefetch hint and the PL310 L2
+controller's data prefetch, both of which the firmware disables on every boot. Its README publishes a
+benchmark from a retail Vita with the CPU at 500 MHz, three interleaved rounds during boot, two boots
+agreeing to a 0.05 % median. Cycles per load on memory in no cache:
+
+| stride (bytes) | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 |
+|---|---|---|---|---|---|---|---|---|
+| stock | 16.6 | 29.6 | 35.0 | 47.4 | 47.4 | 47.6 | 48.0 | 49.4 |
+| both prefetchers, offset 15 (default config) | 6.6 | 10.0 | 14.0 | 22.7 | 23.3 | 27.7 | 36.6 | 41.0 |
+| change | −60 % | −66 % | −60 % | −52 % | −51 % | −42 % | −24 % | −17 % |
+
+What to take from it, and what not to:
+
+- It benefits **sequential and strided** access — streaming decode, copies, linear scans. Pointer-chasing
+  (VM dispatch, object graphs, tree traversal) sees only the small random-access gain, so it is not a
+  general frame-rate lever. Do not cite the −66 % figure for a workload that does not stream.
+- Quote its compatibility notes, do not compress them: tested on retail 3.60 with Ensō; firmware
+  **3.60–3.74 only**, because it needs `psp2spl` for secure-world access; it re-applies after sleep/wake
+  because wake resets both the cores and the L2 controller. It offers `enable = once`, which rewrites
+  itself to `off` and reads the file back *before* touching a register, so a hung boot recovers on a
+  power cycle — recommend `once` first on any firmware other than retail 3.60.
+- Two register settings ship disabled because of **silicon errata** in this PL310 revision
+  (r3p1-50rel0): `pl310.prefetch_offset = 23` (ARM erratum 765569, the prefetcher can cross a 4 KB page)
+  and `pl310.double_linefill = on` (ARM erratum 752271, can corrupt data). Never enable them "to see".
+- It is a **user-installed kernel plugin**. A port must never require it: measure with and without, and
+  report the difference as an environment fact, not as a port feature.
+
+**Thread placement can be imposed from outside the application.**
+[`GrapheneCt/ThreadOptimizer`](https://github.com/GrapheneCt/ThreadOptimizer) (MIT) is a taiHEN plugin
+plus a config app that hooks `sceKernelCreateThreadForUser` (imported from `SceKernelThreadMgr`) and
+rewrites each thread's **priority, affinity mask and stack size** from a saved snapshot, matching
+threads to entries by a CRC16 of the name. Two consequences for a port: a user with that plugin
+installed can change your thread layout without you rebuilding, so a census that reports only what you
+asked for is not the whole truth; and the plugin's app refuses to start unless **both `CapUnlocker` and
+`ioPlus`** are present (`_vshKernelSearchModuleByName`), which is a fair warning about how much forum
+"free performance" advice depends on a particular plugin stack.
+
+**Venezia (the Toshiba MeP multimedia block) is not the spare CPU porters hope for.** The numbers below
+come from a developer who benchmarked it for weeks on a real Vita (3.65) with
+[`GrapheneCt/VVNZRunner`](https://github.com/GrapheneCt/VVNZRunner), reported in the r/vitahacks thread
+"PS Vita developers: Why aren't the Venezia multimedia cores used more often in homebrew ports?"
+(2026-12). Treat them as one careful measurement, not as a specification:
+
+- One MeP core at 222 MHz does about **0.44 of the work of one A9 core**. With its SIMD unit and all
+  worker cores, a hand-written 8-tap motion-compensation kernel reached ~10,200 blocks/s against
+  ~15,500 for the four A9 cores on the same job.
+- An empty ARM → Venezia → ARM call costs **~65 µs**; starting six v-threads ~280 µs. Venezia breaks
+  even at roughly **1.5 ms** of equivalent A9 work; a large job reaches about **2.2×** one A9 core.
+- **It has no local RAM.** Each core has an 8 KB data cache; everything goes through main memory or
+  CDRAM mapped to Venezia. Cached user memory cannot simply be mapped, and cache coherence costs about
+  **21 ms per 2 MB**. The scheme that works: non-cacheable or CDRAM buffers mapped once, read back with
+  `sceDmacMemcpy` (~870 MB/s from CDRAM versus ~75 MB/s CPU `memcpy`) — and call
+  `sceKernelSyncVMDomain` on a destination the CPU just wrote, or small DMA reads return corrupt data.
+- Overclocking Venezia to 333 MHz **produced wrong results under load**. Do not.
+- It is already busy: Sony's H.264, AAC/MP3/ATRAC9 decoders and NGS (game audio) run there. Taking all
+  worker cores starves them — ATRAC9 fell from 25× to 2.5× real time — so leave one free.
+- What did work: splitting a parallel job across A9 and Venezia (22.6 → 14.5 ms, ~1.5×) and double
+  buffering (a 720x408 → 960x544 IVC2 scale went 48.0 → 36.4 ms per frame, transfers hidden).
+
+Conclusion for a port: **big, parallel, data-heavy side jobs can gain; serial game logic and CPU
+emulation cannot be split this way, and enabling the 4th A9 core is a much easier win.** That is also
+the answer the developers give to "why is Venezia unused": it blocks on ARM, and NEON on the A9 is
+faster for anything real-time. Two practical notes if you still integrate it — `VVNZRunner` and
+`GrapheneCt/vitaAL` ship **no licence file**, so treat their source as reference and ask before
+vendoring; and `VVNZRunner`'s RPC bridge (`vnzBridgeExec` → `sceCodecEngineRpcCallGenericThunk2`)
+takes the process-suspend lock around each call, so use `vnzBridgeExecNoSuspend` plus one
+`vnzLockProcessSuspend`/`vnzUnlockProcessSuspend` pair when issuing many calls. Its firmware prop
+`VNZ_CORES` is 8 with `VNZ_FIRST_CORE_ID` 48; the active worker count is runtime state in SPRAM, not a
+constant — do not hardcode a core count.
+
 ### GL worker thread (VitaKotor2, gl_worker.c)
 
 For heavy so-loader or engine ports, run all GL calls on a dedicated thread through a lock-free ring buffer:
@@ -625,6 +704,26 @@ libxmp-lite/dr_flac/mpg123) — the proven non-Android audio plumbing on Vita.
 
 - Audio: SDL_mixer, openal-soft (Vita-patched 1.19.1), or `sceAudioOut` with your own thread.
   Stream music; decode to 48 kHz S16 stereo. Mixing thread on its own core.
+- **Hardware-accelerated OpenAL is a different product with hard limits.**
+  [`GrapheneCt/vitaAL`](https://github.com/GrapheneCt/vitaAL) implements OpenAL 1.1 on NGS (which runs
+  on Venezia) rather than on the CPU. Its README states the whole contract, and a port must check it
+  before swapping it in for openal-soft: supported formats are **`AL_FORMAT_MONO8`, `STEREO8`,
+  `MONO16`, `STEREO16` only** (no 5.1, no float), sample rates **0–192 kHz**, and **at most 4 buffers
+  may be queued to a source**. A streaming engine that queues 8 grains, or mixes in float, will not
+  work unchanged. It ships **no licence file** and only MSVC project files (`OpenALHW.sln`), so treat
+  it as a reference implementation and ask before vendoring; build it for `arm-vita-eabi` yourself and
+  test it on hardware.
+- **Hardware video/audio decoding**, for a port that must play media rather than ship a software
+  codec: [`fish47/FFmpeg-vita`](https://github.com/fish47/FFmpeg-vita) adds `--enable-vita` and
+  `--target-os=vita` to FFmpeg's configure, plus `aac_vita`, `mp3_vita` and `h264_vita` decoders that
+  call Sony's codec engine (h264 up to 1080p). Those decoders run on Venezia and cost ARM nothing
+  extra. For direct-to-VRAM output its README gives the allocator contract: `sceKernelAllocMemBlock`
+  with `SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW`, sizes aligned to 256 KiB, and a pixel-format table
+  mapping `AV_PIX_FMT_*` to `SCE_GXM_TEXTURE_FORMAT_*` with the alignment each needs (RGBA 16,
+  YUV420P 32); `sceKernelFreeMemBlock` releases it. The fork is FFmpeg, so **LGPL-2.1+ applies to the
+  binary** — publish the licence and the source offer with the VPK (see
+  `references/release-automation.md` section 4). It is a full FFmpeg tree; configure a narrow build
+  rather than shipping the default.
 - **FMOD → sceAudiodec/sceAudioOut on the Vita** (VitaKotor2 `loader/audio_patch.c`): the Android
   game uses FMOD; the loader replaces its FMOD channel/stream implementation, decodes MP3 with the
   Vita's hardware `sceAudiodec` (falling back to minimp3 on the audio thread when the hardware

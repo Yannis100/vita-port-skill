@@ -18,9 +18,12 @@ workflow below front-loads the checks that catch those early.
   commercial game by redistributing its assets, say so and stop; offering an engine
   re-implementation that reads the user's own files is fine.
 - **Facts age.** The reference files were written in 2026-10 against VitaSDK series 2026.08 and
-  vitaGL at commit `cdbba42` (re-checked at `a85cb8d`, 2026-10-13). Run `vdpm status` and check
-  the repo before trusting a flag name. `references/vitagl.md` lists names that older tutorials
-  and ports use but that no longer exist.
+  vitaGL at commit `cdbba42` (re-checked at `a85cb8d`, 2026-10-13), and extended in 2026-12 from
+  ports and plugins that were read at source. Run `vdpm status` and check the repo before trusting a
+  flag name. `references/vitagl.md` lists names that older tutorials and ports use but that no longer
+  exist. Third-party numbers (prefetcher benchmarks, Venezia throughput) are somebody else's
+  measurement of somebody else's workload: cite them with their source and do not restate them as
+  yours.
 - **State assumptions about the user's files instead of asserting them.** Unless you have read the
   file, say "assuming your copy is version X (check with ...)" for the game version, build, jar hash,
   data format or install path. A port that validates inputs fails on a mismatch the user was told
@@ -30,8 +33,9 @@ workflow below front-loads the checks that catch those early.
   which claims in your report are build-verified and which are untested on a Vita.
 - **Measure before you claim, and state the condition in full.** An aggregate of a criterion you
   have not fully written down is fiction, and a screenshot filename is an expectation, not evidence.
-  `references/measurement.md` has the twelve ways this went wrong on a real port, plus what an emulator
-  can and cannot resolve. Read it before optimising or before writing a performance claim.
+  `references/measurement.md` has thirteen ways this went wrong on real ports, plus what an emulator
+  can and cannot resolve and why a lever measured on another port is not a prediction for yours. Read
+  it before optimising or before writing a performance claim.
 
 ## Workflow
 
@@ -41,10 +45,19 @@ Do the steps in order. Each ends with something checkable.
 
 Search first — there is no single authoritative Vita-port masterlist, so cast a wide net: GitHub topic
 search (`topic:psvita-homebrew`, `topic:vitasdk`) and plain `"<game> vita"` / `"<game> psvita"` searches,
-plus r/vitahacks and r/vitapiracy release threads (Reddit's JSON API is bot-blocked; use pullpush.io /
-arctic-shift archives or web search). VitaDB (`vitadb.rinnegatamante.it`) is a JS SPA, not
+plus r/vitahacks and r/VitaPiracy release threads. VitaDB (`vitadb.rinnegatamante.it`) is a JS SPA, not
 curl-harvestable — check it in a browser. A port or a matching engine may already exist, and forking beats
 starting over.
+
+**Reading a Reddit thread from a tool is a two-step, and only one archive worked when this was checked
+(2026-12).** `www.reddit.com/.../.json` returns **HTTP 403** with a fixed ~190 KB HTML shell, so a
+non-empty body is not a successful fetch — check the status code and parse the JSON. Then:
+- `api.pullpush.io/reddit/search/submission/?ids=<id>` returned `{"data":[]}` — a 200 with no rows.
+- `arctic-shift.photon-reddit.com/api/posts/ids?ids=<id>` returned the post, including a **removed**
+  one; comments come from `/api/comments/search?link_id=<id>&limit=100`.
+
+So try arctic-shift first, treat an empty `data` array as "not archived" rather than "no such post", and
+quote the thread by title and date so a reader can find it in a browser if the archive disappears.
 
 **Seek a portable codebase before porting.** The original project may be written in a language with no Vita
 runtime (Dart/Flutter, Kotlin, Java, C#, Electron), or be closed source with only a decomp/recomp route.
@@ -183,12 +196,29 @@ data paths (`app0:` is read-only, write to `ux0:data/<name>/`), audio (48 kHz S1
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
-python3 ~/.claude/skills/vita-port/scripts/check_vpk.py build/<name>.vpk
+python3 tools/check_vpk.py build/<name>.vpk
+python3 tools/check_vpk_contents.py build/<name>.vpk
 ```
 
-`check_vpk.py` verifies the title ID (exactly 9 characters), version format, the eboot's SELF
-header, and LiveArea file presence, sizes and indexed-colour PNG type. These are the causes of most
-"installs but bubble is missing" and `0x8010113D` errors.
+Copy the checkers into the project (`tools/`) and commit them. A workflow that calls a script from this
+skill's directory works on your machine and fails in CI on a missing file, so the repository must own
+the gates it runs.
+
+`check_vpk.py` verifies the title ID (exactly 9 characters), version format, the eboot's SELF header,
+and LiveArea file presence, sizes and indexed-colour PNG type. These are the causes of most "installs
+but bubble is missing" and `0x8010113D` errors.
+
+`check_vpk_contents.py` answers a question packaging cannot: **may you ship this archive.** It refuses
+a VPK containing a Sony module (`libshacccg.suprx`, `libatrac9.suprx`, …) or a disc image
+(`.iso`/`.ciso`/`.gcm`/`.rvz`/`.wia`), and refuses one with no `eboot.bin`. A copyright mistake
+installs perfectly; only this gate catches it.
+
+If you ship more than one build variant, add the third gate — `verify_release_vpks.py` — so an
+artifact cannot be published under the title id of a different variant.
+
+**Test each gate negatively before trusting it.** Feed the content gate a synthetic VPK holding a
+`.suprx` and a `.ciso` and confirm it exits non-zero naming both; feed the title-id gate its arguments
+swapped. A gate that has only ever passed is untested.
 
 ### 8. Test, debug and measure
 
@@ -223,6 +253,25 @@ layout, required modules, where users get legal data) and a developer section (b
 dependencies). Credit upstream projects and keep licences: GPL engines stay GPL, vitaShaRK is
 LGPL-3.0. Use a unique 9-character title ID of the form `XXXXYYYYY`.
 
+**A port whose dependency tree exists only in your working directory is not handed off.** If you
+modified a decompilation or engine checkout, commit the delta as patches and ship a fetch script that
+reconstructs it; see `references/toolchain.md` section 5a. Then prove it the only way that counts:
+
+> A stranger clones the repository, reconstructs the pinned dependency tree from committed files
+> alone, obtains the same patched tree, and passes the packaging and content gates.
+
+Run that sequence **after pushing**, from a separate directory, not from your working tree. Compare the
+reconstructed tree with `diff -r --exclude=.git` against the one your artifacts came from: zero
+differing files is the claim; "it built" is not. `references/release-automation.md` sections 2 and 3
+have the script rules and the exact commands.
+
+**Release automation.** If you add a GitHub Actions workflow, it must build the deliverable VPK(s) on a
+`v*` tag and attach them to that tag's release, and `workflow_dispatch` must produce run artifacts
+without publishing anything. Verify with the vendored gates, stage assets under release names, emit
+`SHA256SUMS.txt`, and state in the workflow file that nothing it builds has been run on a Vita. The
+full rule table, including the mistakes to avoid (a dispatch input no step reads; calling a text-gap
+checker on an ELF path that does not exist), is `references/release-automation.md` section 6.
+
 ## Reference files
 
 | File | Read it when |
@@ -236,7 +285,8 @@ LGPL-3.0. Use a unique 9-character title ID of the form `XXXXYYYYY`.
 | `references/java-teavm.md` | the game is Java / libGDX: TeaVM C backend, classlib gaps, runtime patches, memory split, local-build legal model |
 | `references/debugging.md` | install errors, boot crashes, black screens, link errors, crash dumps, tools |
 | `references/agent-loop.md` | automating the build→deploy→see→measure→fix loop on a real console (vita-agent-use, psp2-tooling, vitacompanion fallback) |
-| `references/measurement.md` | before optimising or claiming a gain: what an emulator can resolve, how to instrument, how to read a screenshot numerically, how to report what you measured |
+| `references/measurement.md` | before optimising or claiming a gain: what an emulator can resolve, how to instrument, how to read a screenshot numerically, how to report what you measured, and why a lever measured on another port is not a prediction for yours |
+| `references/release-automation.md` | packaging gates and their negative tests, reproducible dependency trees (patches + fetch script + fresh-clone proof), VPK licence obligations, unofficial-port conventions, and GitHub Actions release rules |
 | `assets/cpu_placement.{hpp,cpp}` | you want a thread census, CPU pinning, or to know whether the 4th core (CapUnlocker) is available; see `references/runtime.md` section 5c |
 | `scripts/vita_hot_order.py` | code is slow and you want a build-level win with no source change: turns a CPU profile into a linker fragment that puts the hottest functions at the start of `.text` (see `references/toolchain.md` section 3c) |
 
