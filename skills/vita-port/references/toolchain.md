@@ -7,7 +7,7 @@ with `packages.list` and `vitasdk-update`; those are gone (vdpm is now a rootles
 ## Contents
 1. Install
 2. vdpm and common packages
-3. CMake project
+3. CMake project (3b: THUG compat header; 3c: code layout and PGO; 3d: Clang or Rust instead of GCC)
 4. Makefile / manual packaging chain
 5. Cross-compiling third-party libraries (5a: when the dependency is a modified checkout)
 6. Stub libraries and link order
@@ -185,6 +185,15 @@ Repo: thug-vita-port (`vita/CMakeLists.txt`, `vita/engine.cmake`).
 - **Build-tree note**: a denylist by path prefix (exclude `/Wn32/` `/XBox/` `/DX9/` `/GameSpy/` …,
   re-include anything under `/Vita/`) beats a whitelist — upstream files enter automatically
   (evidence: `vita/engine.cmake`).
+
+### 3d. Clang or Rust instead of GCC
+
+The SDK compiler is GCC, and LLVM has no Vita target. If the task is to build with Clang or Rust,
+read `references/clang-rust-and-pgo.md` first: it separates native LLVM support, the rustc Tier 3
+target, and VitaSDK's sysroot role, with a working CMake, a `.clangd`, the hardfp/softfp rules, and
+the full PGO procedure. Short version: Clang needs `--target=armv7a-none-eabihf
+--sysroot=$VITASDK/arm-vita-eabi -D__vita__=1`; `armv7-sony-vita-newlibeabihf` is a rustc target,
+not an LLVM one; and neither sanitizer nor PGO runtimes are shipped for it.
 
 ### 3c. Code layout and PGO: two build-level levers that need no source change (2026-11-16)
 

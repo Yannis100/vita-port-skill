@@ -480,10 +480,13 @@ come from a developer who benchmarked it for weeks on a real Vita (3.65) with
   ~15,500 for the four A9 cores on the same job.
 - An empty ARM → Venezia → ARM call costs **~65 µs**; starting six v-threads ~280 µs. Venezia breaks
   even at roughly **1.5 ms** of equivalent A9 work; a large job reaches about **2.2×** one A9 core.
-- **It has no local RAM.** Each core has an 8 KB data cache; everything goes through main memory or
-  CDRAM mapped to Venezia. Cached user memory cannot simply be mapped, and cache coherence costs about
-  **21 ms per 2 MB**. The scheme that works: non-cacheable or CDRAM buffers mapped once, read back with
-  `sceDmacMemcpy` (~870 MB/s from CDRAM versus ~75 MB/s CPU `memcpy`) — and call
+- **It has no local instruction/data RAM.** The Vita wiki's Venezia page gives each MPE **16 KB
+  I-cache + 16 KB D-cache (2-way) + 64 KB data RAM (16 KB × 4 banks)**; an earlier benchmark account
+  said "8 KB data cache", so the two disagree and the wiki is the architectural source. Either way
+  there is no general-purpose local memory to park a working set in: everything goes through main
+  memory or CDRAM mapped to Venezia. Cached user memory cannot simply be mapped, and cache coherence
+  costs about **21 ms per 2 MB**. The scheme that works: non-cacheable or CDRAM buffers mapped once,
+  read back with `sceDmacMemcpy` (~870 MB/s from CDRAM versus ~75 MB/s CPU `memcpy`) — and call
   `sceKernelSyncVMDomain` on a destination the CPU just wrote, or small DMA reads return corrupt data.
 - Overclocking Venezia to 333 MHz **produced wrong results under load**. Do not.
 - It is already busy: Sony's H.264, AAC/MP3/ATRAC9 decoders and NGS (game audio) run there. Taking all

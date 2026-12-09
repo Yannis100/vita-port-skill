@@ -24,6 +24,12 @@ workflow below front-loads the checks that catch those early.
   exist. Third-party numbers (prefetcher benchmarks, Venezia throughput) are somebody else's
   measurement of somebody else's workload: cite them with their source and do not restate them as
   yours.
+- **VitaSDK ships GCC, not Clang, and LLVM has no Vita target.** Any advice to "build for
+  `armv7-sony-vita-newlibeabihf` with clang" is describing something the toolchain does not do:
+  that name is a **rustc** target (Tier 3); Clang needs `--target=armv7a-none-eabihf` plus
+  `--sysroot=$VITASDK/arm-vita-eabi`. There is no PGO runtime and no sanitizer runtime for this
+  target. `references/clang-rust-and-pgo.md` has the verified details, working CMake and `.clangd`,
+  and the full PGO procedure.
 - **State assumptions about the user's files instead of asserting them.** Unless you have read the
   file, say "assuming your copy is version X (check with ...)" for the game version, build, jar hash,
   data format or install path. A port that validates inputs fails on a mismatch the user was told
@@ -287,6 +293,7 @@ checker on an ELF path that does not exist), is `references/release-automation.m
 | `references/agent-loop.md` | automating the build→deploy→see→measure→fix loop on a real console (vita-agent-use, psp2-tooling, vitacompanion fallback) |
 | `references/measurement.md` | before optimising or claiming a gain: what an emulator can resolve, how to instrument, how to read a screenshot numerically, how to report what you measured, and why a lever measured on another port is not a prediction for yours |
 | `references/release-automation.md` | packaging gates and their negative tests, reproducible dependency trees (patches + fetch script + fresh-clone proof), VPK licence obligations, unofficial-port conventions, and GitHub Actions release rules |
+| `references/clang-rust-and-pgo.md` | the user wants Clang or Rust instead of GCC, asks about `armv7-sony-vita-newlibeabihf`, needs a `.clangd` or `compile_commands.json`, or asks for PGO: what LLVM/Clang/rustc actually support, hardfp vs softfp, and the full record→merge→validate→apply procedure |
 | `assets/cpu_placement.{hpp,cpp}` | you want a thread census, CPU pinning, or to know whether the 4th core (CapUnlocker) is available; see `references/runtime.md` section 5c |
 | `scripts/vita_hot_order.py` | code is slow and you want a build-level win with no source change: turns a CPU profile into a linker fragment that puts the hottest functions at the start of `.text` (see `references/toolchain.md` section 3c) |
 
