@@ -283,10 +283,13 @@ need it.**
 
 ### 9.2 Build the runtime yourself — there is no prebuilt one
 
-`libclang_rt.profile` for the Vita does not exist anywhere. Build it from the LLVM release that
-matches your Clang, with psp2-tooling's script *(verified, 30 lines)*:
+`libclang_rt.profile` for the Vita does not exist anywhere, and **the version you pick is decided by
+your Clang, not by preference.** The raw profile format is that LLVM release's, so the runtime, the
+compiler and `llvm-profdata` must all be one major. The scripts in the two ports pin different
+releases for that reason, and the difference is not cosmetic (see §9.2a).
 
 ```sh
+# the version must equal your clang's major; 18 and 21 are the two that have been exercised
 git clone -b llvmorg-18.1.3 --depth 1 https://github.com/llvm/llvm-project ~/llvm-18.1.3
 export VITASDK=/opt/vitasdk
 CC=clang-18 AR=llvm-ar-18 psp2-tooling/pgo/build-profile-rt.sh ~/llvm-18.1.3 ~/libclang_rt.profile-vita.a
@@ -303,6 +306,56 @@ Three Vita-specific modifications make it work, all in that repository:
 3. **Section bounds come from the linker.** [`InstrProfilingPlatformVita.c:9-11`](https://github.com/Grarak/psp2-tooling/blob/master/pgo/InstrProfilingPlatformVita.c)
    is `InstrProfilingPlatformLinux.c` reduced to `__start_`/`__stop_`; there are no binary IDs
    ("a SELF carries no build-ID note"), and `__llvm_write_binary_ids` returns 0.
+
+### 9.2a Choosing the LLVM version: 18.1.3, 21.1.8 or 23.1.7
+
+The platform layer is compiled against a specific `compiler-rt` and its interface **does grow
+between majors**. The concrete difference, verified by diffing the released sources:
+
+| `lib/profile` | 18.1.3 | 23.1.7 |
+|---|---|---|
+| C/C++ files | 20 | 23 (adds `InstrProfilingPlatformGPU.c`, `…ROCm.cpp`, `…ROCmHSA.cpp`) |
+| platform file size | `InstrProfilingPlatformLinux.c` 8,136 B | 10,207 B |
+| vtable profiling | absent | **`__llvm_profile_begin/end_vtables` and `…_vtabnames`** |
+| orderfile | 18's platform file defines `begin_orderfile` | not in the platform file |
+
+What this means in practice, and it is the answer to "use 23.1.7 instead":
+
+- **psp2-tooling's `InstrProfilingPlatformVita.c` is written against 21.1.8** — its own header says
+  "InstrProfilingPlatformLinux.c of LLVM 21.1.8" — and it already defines the `vtabnames`, `vtables`
+  and `covinit` bounds that 21+ needs. It is a drop-in for 21.1.8.
+- **That same file also compiles and links against 23.1.7.** I compared the interface: 23.1.7's
+  `InstrProfiling.c`/`Writer.c`/`Buffer.c` require exactly the vtable/vtabnames bounds psp2-tooling
+  provides, and 23.1.7 still the vnode globals (`CurrentVNode`, `EndVNode`) that the file defines.
+  Its only 23-specific gap is `begin_orderfile`, which the Vita cannot use anyway (order files are
+  driven by a profiling-data-use feature that needs the file-mapping path the shims refuse). So for
+  23.1.7 you can start from psp2-tooling's platform file as-is; if the link reports an
+  `__llvm_profile_begin_orderfile` undefined, add the one-line stub galaxy-vita uses.
+- **galaxy-vita's `vita_pgo_platform.c` is older than both.** It defines the 18-era set plus an
+  orderfile stub. Against 21 or 23 it does **not** provide the vtable bounds, so it is the wrong file
+  for a newer runtime and should not be copied forward.
+- **`build_profile_rt.sh` (galaxy's, for armhf) enumerates 18-era files** including
+  `InstrProfilingPlatformOther.c`; it works at 18 and would need its file list re-derived for 23
+  (the seven files `vita/vgx-game/CMakeLists.txt` names — `InstrProfiling`, `…Buffer`, `…Internal`,
+  `…Value`, `…Writer`, plus its own core and platform — still all exist in 23.1.7).
+
+**What 23.1.7 does not fix.** Nothing about the Vita changes with a newer LLVM: LLVM still has no
+Vita target (checked on 23.x too — the OS enum, the triple parser and Clang's ARM target are
+unchanged), there is still no shipped `libclang_rt.profile` for `armv7a-none-eabihf`, the profile
+still cannot be written at exit, and the `__llvm_profile_raw_version` link-order trap is unchanged.
+Upgrading buys bug fixes and the vtable-profile fields; it does not buy support.
+
+**Which to use.** Match the compiler you are actually building with:
+
+- If you are on Clang 18 (galaxy-vita's choice, because its shipped `smg.profdata.gz` was recorded at
+  18.1.3), stay on 18.1.3. Moving to 23 would invalidate that profile, and profiles are not portable
+  across LLVM majors.
+- If you are starting fresh on Clang 23, build the runtime from `llvmorg-23.1.7`, use
+  psp2-tooling's platform file, and re-derive the file list. Expect to debug the platform layer; that
+  path was not exercised by either port, so treat it as *(unverified)*.
+- If you are using **Rust**, do not pick by hand at all: rustc ships and pins its own LLVM, and
+  `cargo-vita` builds `std` with `-Z build-std` using *your rustc's* LLVM. A profile for Rust code
+  must therefore be recorded with that same rustc. Check `rustc -vV | grep LLVM`.
 
 ### 9.3 Instrument, then dump — the part you must write
 
@@ -423,9 +476,11 @@ for t in vita-elf-create vita-make-fself vita-mksfoex vita-pack-vpk; do
   command -v "$t" >/dev/null || echo "MISSING $t"
 done
 
-# Clang, and the LLVM it belongs to
-clang-18 --version
-llvm-profdata-18 --version        # must be the same major as the compiler AND the runtime
+# Clang, and the LLVM it belongs to (pick one major, use it for all three)
+clang --version                   # 18, 21 or 23: see 9.2a
+llvm-profdata --version           # must equal the compiler's major AND the runtime's
+# the runtime you built, and a reminder to rebuild it if a major changed:
+ar t "$HOME/libclang_rt.profile-vita.a" | head
 
 # Rust
 rustc --version
